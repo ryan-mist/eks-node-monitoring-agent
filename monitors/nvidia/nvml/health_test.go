@@ -112,6 +112,25 @@ func TestHealth(t *testing.T) {
 			want:  []string{"DCGMHealthCode80|Fatal|GPU 0: row remapping failed"},
 		},
 		{
+			name:  "a pending row remap is Fatal",
+			setup: []gpuSetup{set(gonvml.FI_DEV_REMAPPED_PENDING, 1)},
+			want:  []string{"NvidiaRowRemapPending|Fatal|GPU 0: row remapping is pending; the GPU must be reset to apply it"},
+		},
+		{
+			name:  "a pending row remap that also failed reports only the failure",
+			setup: []gpuSetup{set(gonvml.FI_DEV_REMAPPED_PENDING, 1), set(gonvml.FI_DEV_REMAPPED_FAILURE, 1)},
+			want:  []string{"DCGMHealthCode80|Fatal|GPU 0: row remapping failed"},
+		},
+		{
+			name:  "a pending row remap is reported when the failure flag wasn't read",
+			setup: []gpuSetup{set(gonvml.FI_DEV_REMAPPED_PENDING, 1), unread(gonvml.FI_DEV_REMAPPED_FAILURE)},
+			want:  []string{"NvidiaRowRemapPending|Fatal|GPU 0: row remapping is pending; the GPU must be reset to apply it"},
+		},
+		{
+			name:  "a pending flag the GPU doesn't report is not observed",
+			setup: []gpuSetup{unread(gonvml.FI_DEV_REMAPPED_PENDING)},
+		},
+		{
 			name:  "512 uncorrectable row remaps on Ampere or newer is a Warning",
 			setup: []gpuSetup{set(gonvml.FI_DEV_REMAPPED_UNC, 512), func(g *fakeGPU) { g.ccMajor = 8 }},
 			want:  []string{"DCGMHealthCode132|Warning|GPU 0: 512 uncorrectable row remaps, at or above the limit of 512"},

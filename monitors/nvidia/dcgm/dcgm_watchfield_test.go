@@ -387,3 +387,74 @@ func TestFieldsClockThrottleReasons(t *testing.T) {
 		}, any(got))
 	})
 }
+
+// rowRemapValue is one DCGM sample of a row remapping field for a GPU.
+func rowRemapValue(field dcgmapi.Short, gpu uint, ts, value int64) dcgmapi.FieldValue_v2 {
+	fv := dcgmapi.FieldValue_v2{FieldID: field, EntityID: gpu, Status: dcgmapi.DCGM_ST_OK, FieldType: dcgmapi.DCGM_FT_INT64, TS: ts}
+	binary.LittleEndian.PutUint64(fv.Value[:], uint64(value))
+	return fv
+}
+
+func TestFieldsRowRemapPending(t *testing.T) {
+	const (
+		pending = dcgmapi.DCGM_FI_DEV_ROW_REMAP_PENDING
+		failed  = dcgmapi.DCGM_FI_DEV_ROW_REMAP_FAILED
+		blank   = int64(0x7ffffffffffffff0) // DCGM_FT_INT64_BLANK
+	)
+	pendingCondition := func(gpu uint) monitor.Condition {
+		return monitor.Condition{
+			Reason:   "NvidiaRowRemapPending",
+			Severity: monitor.SeverityFatal,
+			Message:  fmt.Sprintf("GPU %d: row remapping is pending; the GPU must be reset to apply it", gpu),
+		}
+	}
+	notRead := rowRemapValue(pending, 0, 1, 1)
+	notRead.Status = dcgmapi.DCGM_ST_NOT_SUPPORTED
+
+	for _, tc := range []struct {
+		name   string
+		values []dcgmapi.FieldValue_v2
+		want   []monitor.Condition
+	}{
+		{
+			name:   "pending is Fatal, once per GPU however many samples",
+			values: []dcgmapi.FieldValue_v2{rowRemapValue(pending, 0, 1, 1), rowRemapValue(pending, 0, 2, 1), rowRemapValue(failed, 0, 2, 0)},
+			want:   []monitor.Condition{pendingCondition(0)},
+		},
+		{
+			name: "each pending GPU is reported, in GPU order",
+			values: []dcgmapi.FieldValue_v2{
+				rowRemapValue(pending, 3, 1, 1), rowRemapValue(pending, 1, 1, 1), rowRemapValue(pending, 2, 1, 0),
+			},
+			want: []monitor.Condition{pendingCondition(1), pendingCondition(3)},
+		},
+		{
+			name:   "the newest sample wins, so a GPU reset clears it",
+			values: []dcgmapi.FieldValue_v2{rowRemapValue(pending, 0, 2, 0), rowRemapValue(pending, 0, 1, 1)},
+		},
+		{
+			name:   "a newer pending sample wins over an older clean one",
+			values: []dcgmapi.FieldValue_v2{rowRemapValue(pending, 0, 1, 0), rowRemapValue(pending, 0, 2, 1)},
+			want:   []monitor.Condition{pendingCondition(0)},
+		},
+		{
+			name:   "pending and failed is left to the health check's code 80",
+			values: []dcgmapi.FieldValue_v2{rowRemapValue(pending, 0, 1, 1), rowRemapValue(failed, 0, 1, 1)},
+		},
+		{
+			name:   "a blank value, as on a GPU without row remapping, is not observed",
+			values: []dcgmapi.FieldValue_v2{rowRemapValue(pending, 0, 1, blank), rowRemapValue(failed, 0, 1, blank)},
+		},
+		{
+			name:   "a value DCGM couldn't read is not observed and is not a DCGMFieldError",
+			values: []dcgmapi.FieldValue_v2{notRead},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dcgmSystem := dcgm.NewDCGMSystem(&fake.FakeDcgm{FieldValues: tc.values}, dcgm.GetDiagType())
+			conditions, err := dcgmSystem.WatchFields(context.TODO())
+			assert.NoError(t, err)
+			assert.Equal(t, tc.want, conditions)
+		})
+	}
+}

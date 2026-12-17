@@ -403,6 +403,15 @@ AcceleratedHardwareReady:
     DefaultSeverity: 'Fatal'
     Description: >-
       A double bit error was produced by the GPU driver.
+  NvidiaRowRemapPending:
+    Template: 'NvidiaRowRemapPending'
+    DefaultSeverity: 'Fatal'
+    Description: >-
+      A GPU has recorded a memory row remapping that does not take effect until
+      the GPU is reset. Until then, the GPU can fail CUDA initialization or
+      return corrupted results. Rebooting the node resets the GPU and applies the
+      remapping. A GPU whose row remapping failed is reported as
+      DCGMHealthCode80 instead, because a reset cannot repair it.
   NvidiaNCCLError:
     Template: 'NvidiaNCCLError'
     DefaultSeverity: 'Warning'

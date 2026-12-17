@@ -117,6 +117,10 @@ If auto repair is enabled, the repair actions that are listed start 10 minutes a
 |Event
 |Power utilization of GPUs breached the allowed thresholds.
 
+|NvidiaRowRemapPending
+|Condition
+|A GPU has recorded a memory row remapping that does not take effect until the GPU is reset. Until then, the GPU can fail CUDA initialization or return corrupted results. Rebooting the node resets the GPU and applies the remapping. A GPU whose row remapping failed is reported as DCGMHealthCode80 instead, because a reset cannot repair it.
+
 |NvidiaThermalError
 |Event
 |Thermal status of GPUs breached the allowed thresholds.
