@@ -9,6 +9,7 @@ import (
 	gonvml "github.com/NVIDIA/go-nvml/pkg/nvml"
 
 	"github.com/aws/eks-node-monitoring-agent/api/monitor"
+	"github.com/aws/eks-node-monitoring-agent/monitors/nvidia/classify"
 	"github.com/aws/eks-node-monitoring-agent/pkg/reasons"
 )
 
@@ -84,6 +85,7 @@ const (
 //	71    Blackwell: an NVLink recovery failed                field RECOVERY_FAILED_EVENTS         Fatal
 //	71    Blackwell: an NVLink recovery succeeded             field RECOVERY_SUCCESSFUL_EVENTS     Warning
 //	80    row remapping failed                                field REMAPPED_FAILURE               Fatal
+//	-     row remapping pending, unless 80 fired              field REMAPPED_PENDING               Fatal
 //	119   NVLink effective BER above 1e-12                    field NVLINK_COUNT_EFFECTIVE_BER     Fatal
 //	121   NVLink symbol BER exponent below its floor          field NVLINK_COUNT_SYMBOL_BER        Fatal
 //	125   recovery action: reset the GPU                      field GET_GPU_RECOVERY_ACTION        Fatal
@@ -91,6 +93,11 @@ const (
 //	127   recovery action: drain peer-to-peer traffic         field GET_GPU_RECOVERY_ACTION        Warning
 //	128   recovery action: drain and reset the GPU            field GET_GPU_RECOVERY_ACTION        Fatal
 //	132   uncorrectable row remaps >= 512, Ampere and newer   field REMAPPED_UNC                   Warning
+//
+// The pending row remap rule is not a DCGM health-watch code: DCGM defines
+// DCGM_FR_PENDING_ROW_REMAP (85) but its health watch never reads the pending
+// flag. It reports NvidiaRowRemapPending through classify.ClassifyRowRemap,
+// which the DCGM reader shares.
 //
 // Codes 10, 12 and 71's counters compare each reading with the previous
 // poll's, so they cover the whole interval between polls. DCGM compares the
@@ -161,6 +168,7 @@ const (
 	fieldRetiredDBE
 	fieldRemapFailure
 	fieldRemapUncorrectable
+	fieldRemapPending
 	fieldRecoveryAction
 	fieldThermalViolation
 	fieldPowerViolation
@@ -200,6 +208,7 @@ var healthFields = [numHealthFields]healthField{
 	fieldRetiredDBE:              {id: gonvml.FI_DEV_RETIRED_DBE},
 	fieldRemapFailure:            {id: gonvml.FI_DEV_REMAPPED_FAILURE},
 	fieldRemapUncorrectable:      {id: gonvml.FI_DEV_REMAPPED_UNC},
+	fieldRemapPending:            {id: gonvml.FI_DEV_REMAPPED_PENDING},
 	fieldRecoveryAction:          {id: gonvml.FI_DEV_GET_GPU_RECOVERY_ACTION},
 	fieldThermalViolation:        {id: gonvml.FI_DEV_PERF_POLICY_THERMAL},
 	fieldPowerViolation:          {id: gonvml.FI_DEV_PERF_POLICY_POWER},
@@ -311,7 +320,8 @@ func readGPUHealth(lib gonvml.Interface, index int, hasUnrepairable, validateInf
 			g.computeMajor = r.observe("nvmlDeviceGetCudaComputeCapability", uint64(major), ret)
 		},
 		// Codes 4, 6, 7, 8, 10, 12, 14's link count, 71, 80, 119, 121,
-		// 125-128 and 132: every field value in one call. Each value carries
+		// 125-128 and 132, and the pending row remap flag: every field
+		// value in one call. Each value carries
 		// its own return code.
 		func() {
 			blackwell := g.computeMajor.ok && g.computeMajor.value >= blackwellComputeMajor
@@ -517,6 +527,11 @@ func (h *Health) evaluate(now time.Time, samples []gpuHealth, gpus []gpuIdentity
 		if failed := f[fieldRemapFailure]; failed.ok && failed.value > 0 {
 			fatal(codeRowRemapFailure, "row remapping failed")
 		}
+		out = append(out, classify.ClassifyRowRemap(classify.RowRemap{
+			GPU:     gpu,
+			Pending: flag(f[fieldRemapPending]),
+			Failed:  flag(f[fieldRemapFailure]),
+		})...)
 
 		unc := f[fieldRemapUncorrectable]
 		warn(codeUncorrectableRemaps, unc.ok && s.computeMajor.ok,
@@ -616,6 +631,16 @@ func symbolBERExceeded(mantissa, exponent, floor uint64) bool {
 
 // healthCondition builds DCGMHealthCode<code>, the reason the DCGM reader
 // reports for the same verdict, with the GPU named in the message.
+// flag returns a reading as a classify flag: nil when it wasn't observed,
+// otherwise whether it is non-zero.
+func flag(r reading) *bool {
+	if !r.ok {
+		return nil
+	}
+	set := r.value != 0
+	return &set
+}
+
 func healthCondition(code int, severity monitor.Severity, gpu, detail string) monitor.Condition {
 	return reasons.DCGMHealthCode.Builder(code).Message(gpu + ": " + detail).Severity(severity).Build()
 }

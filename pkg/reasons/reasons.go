@@ -102,6 +102,10 @@ var (
 		template:        "NvidiaPowerError",
 		defaultSeverity: "Warning",
 	}
+	NvidiaRowRemapPending = ReasonMeta{
+		template:        "NvidiaRowRemapPending",
+		defaultSeverity: "Fatal",
+	}
 	NvidiaThermalError = ReasonMeta{
 		template:        "NvidiaThermalError",
 		defaultSeverity: "Warning",
@@ -420,6 +424,7 @@ var byName = map[string]ReasonMeta{
 	"NvidiaPCIeError":                      NvidiaPCIeError,
 	"NvidiaPageRetirement":                 NvidiaPageRetirement,
 	"NvidiaPowerError":                     NvidiaPowerError,
+	"NvidiaRowRemapPending":                NvidiaRowRemapPending,
 	"NvidiaThermalError":                   NvidiaThermalError,
 	"NvidiaXIDError":                       NvidiaXIDError,
 	"NvidiaXIDWarning":                     NvidiaXIDWarning,

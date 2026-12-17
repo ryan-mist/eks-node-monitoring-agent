@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -32,8 +33,12 @@ func (s *DCGMSystem) WatchFields(ctx context.Context) ([]monitor.Condition, erro
 
 	var conditions []monitor.Condition
 	var masks []uint64
+	remaps := rowRemapSamples{}
 
 	for _, fieldValue := range fieldValues {
+		if remaps.add(fieldValue) {
+			continue
+		}
 		// Fabric fields encode health in the field value, not in fieldValue.Status,
 		// so they must be handled before the OK/NO_DATA gate below. DCGM returns
 		// DCGM_ST_OK for a successfully-read fabric field even when the value
@@ -79,6 +84,7 @@ func (s *DCGMSystem) WatchFields(ctx context.Context) ([]monitor.Condition, erro
 	}
 
 	conditions = append(conditions, s.classifyFabricHealthMasks(ctx, masks)...)
+	conditions = append(conditions, remaps.classify()...)
 
 	// These Warnings repeat on every call and once per GPU, so they are
 	// rate-limited.
@@ -118,6 +124,71 @@ func (s *DCGMSystem) readFabricCrossCheck(ctx context.Context) (*classify.Fabric
 		return nil, nil
 	}
 	return check, &gpuCount
+}
+
+// rowRemapSample is the newest observed value of one row remapping field.
+type rowRemapSample struct {
+	ts  int64
+	set bool
+}
+
+// gpuRowRemap is one GPU's newest pending and failed samples. A nil sample was
+// not observed in the window.
+type gpuRowRemap struct {
+	pending, failed *rowRemapSample
+}
+
+// rowRemapSamples holds the newest row remapping samples per GPU from one
+// GetValuesSince window. The newest sample wins, so a GPU reads clean as soon
+// as DCGM samples it clean after a reset, instead of reporting for the rest of
+// the window.
+type rowRemapSamples map[uint]*gpuRowRemap
+
+// add records fv if it is a row remapping field and reports whether it was.
+// A value DCGM couldn't read, whether by status or a blank value (pre-Ampere
+// GPUs don't support row remapping), is not observed.
+func (r rowRemapSamples) add(fv dcgmapi.FieldValue_v2) bool {
+	if fv.FieldID != dcgmapi.DCGM_FI_DEV_ROW_REMAP_PENDING && fv.FieldID != dcgmapi.DCGM_FI_DEV_ROW_REMAP_FAILED {
+		return false
+	}
+	if fv.Status != dcgmapi.DCGM_ST_OK || dcgmapi.IsInt64Blank(fv.Int64()) {
+		return true
+	}
+	gpu, ok := r[fv.EntityID]
+	if !ok {
+		gpu = &gpuRowRemap{}
+		r[fv.EntityID] = gpu
+	}
+	sample := &gpu.pending
+	if fv.FieldID == dcgmapi.DCGM_FI_DEV_ROW_REMAP_FAILED {
+		sample = &gpu.failed
+	}
+	if *sample == nil || fv.TS >= (*sample).ts {
+		*sample = &rowRemapSample{ts: fv.TS, set: fv.Int64() != 0}
+	}
+	return true
+}
+
+// classify returns the row remapping conditions, in GPU order.
+func (r rowRemapSamples) classify() []monitor.Condition {
+	var out []monitor.Condition
+	for _, id := range slices.Sorted(maps.Keys(r)) {
+		gpu := r[id]
+		out = append(out, classify.ClassifyRowRemap(classify.RowRemap{
+			GPU:     fmt.Sprintf("GPU %d", id),
+			Pending: gpu.pending.flag(),
+			Failed:  gpu.failed.flag(),
+		})...)
+	}
+	return out
+}
+
+// flag returns the sample as a classify flag, nil when not observed.
+func (s *rowRemapSample) flag() *bool {
+	if s == nil {
+		return nil
+	}
+	return &s.set
 }
 
 // handleFabricField handles the Fabric Manager status field. Returns (nil, true)

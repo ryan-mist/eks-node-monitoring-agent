@@ -201,6 +201,11 @@ func (d *dcgmHelper) Reconcile(ctx context.Context) (bool, error) {
 			// Fabric Manager status and GPU fabric health for NVSwitch instances.
 			dcgmapi.DCGM_FI_DEV_FABRIC_MANAGER_STATUS,
 			dcgmapi.DCGM_FI_DEV_FABRIC_HEALTH_MASK,
+			// Row remapping pending and failed. DCGM's health watch reads
+			// the failed flag (code 80) but not the pending one, so a GPU
+			// waiting on a reset is read here.
+			dcgmapi.DCGM_FI_DEV_ROW_REMAP_PENDING,
+			dcgmapi.DCGM_FI_DEV_ROW_REMAP_FAILED,
 		})
 		if err != nil {
 			return false, err
